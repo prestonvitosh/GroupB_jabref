@@ -157,6 +157,26 @@ class CacheManagerTest {
         assertEquals(0, manager.size());
     }
 
+    @Test
+    void nullSourceEntryThrowsInsteadOfBeingCached() {
+        when(source.load("missing")).thenReturn(null);
+
+        EntryNotFoundException failure = assertThrows(EntryNotFoundException.class,
+                () -> manager.getEntry("missing"));
+
+        assertEquals("No entry found for key: missing", failure.getMessage());
+        assertFalse(manager.contains("missing"));
+        assertEquals(0, manager.size());
+    }
+
+    @Test
+    void blankKeysAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> manager.getEntry(" \t\n"));
+        assertThrows(IllegalArgumentException.class, () -> manager.contains(" \t\n"));
+        verifyNoInteractions(source);
+        assertEquals(0, manager.size());
+    }
+
     private static void assertEntry(CacheEntry entry, String key, String content,
                                     long version, Instant cachedAt) {
         assertNotNull(entry);

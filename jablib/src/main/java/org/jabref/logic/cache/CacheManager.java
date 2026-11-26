@@ -4,6 +4,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Optional;
+
+import org.jabref.logic.util.strings.StringUtil;
 
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -33,8 +36,8 @@ public class CacheManager {
         this.maxSize = maxSize;
     }
 
-    public CacheEntry getEntry(@Nullable String key) {
-        key = validateKey(key);
+    public CacheEntry getEntry(@Nullable String requestedKey) {
+        String key = validateKey(requestedKey);
         Instant now = clock.instant();
         CacheEntry cached = entries.get(key);
         if (cached != null
@@ -43,7 +46,9 @@ public class CacheManager {
             return cached;
         }
 
-        CacheEntry loaded = source.load(key).withCachedAt(now);
+        CacheEntry loaded = Optional.ofNullable(source.load(key))
+                                    .orElseThrow(() -> new EntryNotFoundException(key))
+                                    .withCachedAt(now);
         if (!entries.containsKey(key) && entries.size() >= maxSize) {
             entries.pollFirstEntry();
         }
@@ -61,9 +66,8 @@ public class CacheManager {
     }
 
     private static String validateKey(@Nullable String key) {
-        if (key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Cache key must not be null or empty");
-        }
-        return key;
+        return Optional.ofNullable(key)
+                       .filter(StringUtil::isNotBlank)
+                       .orElseThrow(() -> new IllegalArgumentException("Cache key must not be null or blank"));
     }
 }
