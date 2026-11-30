@@ -71,6 +71,19 @@ public class ConflictResolver {
     /// @throws IllegalArgumentException if any conflict has no choice, or a choice refers to
     /// a field that was not in conflict
     public BibEntry resolve(MergeResult result, Map<Field, String> choices) {
+        Map<Field, Optional<String>> optionalChoices = choices.entrySet().stream()
+                                                              .collect(Collectors.toMap(
+                                                                      Map.Entry::getKey,
+                                                                      entry -> Optional.of(entry.getValue())));
+        return resolveAllowingDeletion(result, optionalChoices);
+    }
+
+    /// Like `resolve`, but an empty choice removes the field from the final entry. This lets
+    /// a delete-vs-edit conflict be resolved by keeping the deletion.
+    ///
+    /// @throws IllegalArgumentException if any conflict has no choice, or a choice refers to
+    /// a field that was not in conflict
+    public BibEntry resolveAllowingDeletion(MergeResult result, Map<Field, Optional<String>> choices) {
         Set<Field> conflictingFields = result.conflicts().stream()
                                              .map(FieldConflict::field)
                                              .collect(Collectors.toUnmodifiableSet());
@@ -81,7 +94,9 @@ public class ConflictResolver {
         }
 
         BibEntry resolved = new BibEntry(result.mergedEntry());
-        choices.forEach(resolved::setField);
+        choices.forEach((field, choice) -> choice.ifPresentOrElse(
+                value -> resolved.setField(field, value),
+                () -> resolved.clearField(field)));
         return resolved;
     }
 }
