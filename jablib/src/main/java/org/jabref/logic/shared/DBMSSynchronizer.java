@@ -485,7 +485,10 @@ public class DBMSSynchronizer implements DatabaseSynchronizer {
                   .filter(bibEntry -> bibEntry.getSharedBibEntryData().getSharedIdAsInt() == -1)
                   .forEach(bibEntry -> bibEntry.getSharedBibEntryData().setVersion(1));
         return writeOrRecord("Could not insert entries into the shared database",
-                () -> dbmsProcessor.insertEntries(bibEntries),
+                () -> {
+                    dbmsProcessor.insertEntries(bibEntries);
+                    offlineChanges.forget(bibEntries);
+                },
                 () -> offlineChanges.recordInsert(bibEntries));
     }
 
@@ -494,7 +497,12 @@ public class DBMSSynchronizer implements DatabaseSynchronizer {
     /// @return whether the removal reached the shared database
     private boolean removeSharedEntries(List<BibEntry> bibEntries) {
         return writeOrRecord("Could not remove entries from the shared database",
-                () -> dbmsProcessor.removeEntries(bibEntries),
+                () -> {
+                    dbmsProcessor.removeEntries(bibEntries);
+                    offlineChanges.forgetRemovals(bibEntries.stream()
+                                                          .map(entry -> entry.getSharedBibEntryData().getSharedIdAsInt())
+                                                          .toList());
+                },
                 () -> offlineChanges.recordRemoval(bibEntries));
     }
 
@@ -504,6 +512,7 @@ public class DBMSSynchronizer implements DatabaseSynchronizer {
                 () -> {
                     dbmsProcessor.setSharedMetaData(serializedMetaData);
                     lastSharedMetaData = serializedMetaData;
+                    offlineChanges.forgetMetaData();
                 },
                 () -> offlineChanges.recordMetaData(serializedMetaData, lastSharedMetaData));
     }

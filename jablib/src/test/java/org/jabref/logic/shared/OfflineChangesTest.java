@@ -318,12 +318,24 @@ class OfflineChangesTest {
                     assertEquals(Map.of(1, OfflineChanges.EntryState.of(entry)), recorded.changedEntries());
                     doNothing().when(processor).updateEntry(entry);
                     synchronizer.synchronizeSharedEntry(entry);
-                    assertTrue(OfflineChanges.load(directory, properties).isEmpty());
                 }
-                case "insert" -> assertEquals(Map.of(entry.getId(), OfflineChanges.EntryState.of(entry)), recorded.newEntries());
-                case "remove" -> assertEquals(Map.of(1, 3), recorded.removedEntries());
-                case "metadata" -> assertEquals(MetaDataSerializer.getSerializedStringMap(context.getMetaData(), patterns), recorded.metaData());
+                case "insert" -> {
+                    assertEquals(Map.of(entry.getId(), OfflineChanges.EntryState.of(entry)), recorded.newEntries());
+                    doNothing().when(processor).insertEntries(List.of(entry));
+                    synchronizer.listen(new EntriesAddedEvent(List.of(entry), EntriesEventSource.LOCAL));
+                }
+                case "remove" -> {
+                    assertEquals(Map.of(1, 3), recorded.removedEntries());
+                    doNothing().when(processor).removeEntries(List.of(entry));
+                    synchronizer.listen(new EntriesRemovedEvent(List.of(entry), EntriesEventSource.LOCAL));
+                }
+                case "metadata" -> {
+                    assertEquals(MetaDataSerializer.getSerializedStringMap(context.getMetaData(), patterns), recorded.metaData());
+                    doNothing().when(processor).setSharedMetaData(any());
+                    synchronizer.listen(new MetaDataChangedEvent(context.getMetaData(), MetaDataChangeSource.LOCAL));
+                }
             }
+            assertTrue(OfflineChanges.load(directory, properties).isEmpty());
             synchronizer.closeSharedDatabase();
         }
     }
