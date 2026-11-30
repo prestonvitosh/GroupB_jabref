@@ -121,7 +121,7 @@ A possible future refinement is a change-log table: writers append each change a
 ## Connection loss
 
 The first write that finds the connection dead takes the `DBMSSynchronizer` offline: from then on every local change is recorded in `OfflineChanges` instead of being written, pulls are skipped, and a background loop opens a new connection with exponential backoff (up to 30 s between attempts) for as long as the library is open.
-The recorded changes are mirrored to one JSON file per database under the `shared-database` application directory (`Directories#getSharedDatabaseDirectory`), so they survive closing JabRef.
+The recorded changes are mirrored to one JSON file per database under the `shared-database` application directory (`Directories#getSharedDatabaseDirectory`), so they survive closing JabRef. A JabDrive transport reads and appends this same file through `OfflineChangesQueue`. Integer shared ids stay in the SQL records. Other ids are stored beside them and are left out of the file while there are none, so a database that only records SQL changes keeps the previous file contents.
 
 Once a connection is back - or on the next connect to the same database after a restart - the recorded changes are replayed: applied to the local library where a restart lost them, then written through the same optimistic lock as any live change.
 After a reconnect without restart the local entry is written as it is (it also holds micro-edits typed since the record); the recorded state is only restored when a remote state reached the entry meanwhile, so that the write is refused instead of the offline changes being replaced silently.

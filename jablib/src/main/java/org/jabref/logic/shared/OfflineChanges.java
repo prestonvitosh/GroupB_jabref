@@ -34,6 +34,10 @@ import static java.util.Objects.requireNonNullElse;
 /// Local changes that have not reached the shared database because the connection was down.
 /// Kept in memory and mirrored to one file per database, so that they survive a restart and are
 /// synchronized on the next connect (see [DBMSSynchronizer]).
+///
+/// SQL shared ids are integers. A JabDrive id is stored beside those records and is omitted from
+/// the file while none is queued, so a database that only records SQL changes keeps the previous
+/// file contents. [DBMSSynchronizer] replays the integer records only.
 // [impl->req~shared-database.offline-changes~1]
 @NullMarked
 public class OfflineChanges {
@@ -73,17 +77,34 @@ public class OfflineChanges {
     /// Everything recorded up to a [#peek]. New entries are keyed by their local entry id, so
     /// that a reconnect without restart finds them in the local library.
     ///
-    /// @param removedEntries the shared version each removed entry had when it was removed: the
-    ///                       optimistic lock needs it to notice that the shared entry moved on
-    /// @param metaDataBase   the shared metadata as last known before the recorded metadata was
-    ///                       changed - the merge base for [#mergeMetaDataInto]
+    /// @param removedEntries   the shared version each removed entry had when it was removed: the
+    ///                         optimistic lock needs it to notice that the shared entry moved on
+    /// @param metaDataBase     the shared metadata as last known before the recorded metadata was
+    ///                         changed - the merge base for [#mergeMetaDataInto]
+    /// @param stringIdUpdates  changes whose shared id is not a SQL integer. Absent when there are none
+    /// @param stringIdRemovals versions of removals whose shared id is not a SQL integer. Absent when there are none
     public record Recorded(Map<Integer, EntryState> changedEntries,
                            Map<String, EntryState> newEntries,
                            Map<Integer, Integer> removedEntries,
                            @Nullable Map<String, String> metaData,
-                           @Nullable Map<String, String> metaDataBase) {
+                           @Nullable Map<String, String> metaDataBase,
+                           @Nullable Map<String, EntryState> stringIdUpdates,
+                           @Nullable Map<String, Integer> stringIdRemovals) {
+        /// True when no SQL record is waiting. JabDrive ids are a separate store, so a SQL replay
+        /// does not start for them.
         public boolean isEmpty() {
             return changedEntries.isEmpty() && newEntries.isEmpty() && removedEntries.isEmpty() && (metaData == null);
+        }
+
+        public boolean hasStringIds() {
+            boolean updates = Optional.ofNullable(stringIdUpdates).filter(values -> !values.isEmpty()).isPresent();
+            boolean removals = Optional.ofNullable(stringIdRemovals).filter(values -> !values.isEmpty()).isPresent();
+            return updates || removals;
+        }
+
+        /// No SQL record and no JabDrive id is waiting.
+        public boolean nothingStored() {
+            return isEmpty() && !hasStringIds();
         }
 
         /// Metadata has no version to lock on, so the recorded metadata is merged key by key:
@@ -107,6 +128,8 @@ public class OfflineChanges {
     private final Map<Integer, EntryState> changedEntries = new LinkedHashMap<>();
     private final Map<String, EntryState> newEntries = new LinkedHashMap<>();
     private final Map<Integer, Integer> removedEntries = new LinkedHashMap<>();
+    private final Map<String, EntryState> stringIdUpdates = new LinkedHashMap<>();
+    private final Map<String, Integer> stringIdRemovals = new LinkedHashMap<>();
     private @Nullable Map<String, String> metaData;
     private @Nullable Map<String, String> metaDataBase;
 
@@ -130,6 +153,8 @@ public class OfflineChanges {
         changedEntries.clear();
         newEntries.clear();
         removedEntries.clear();
+        stringIdUpdates.clear();
+        stringIdRemovals.clear();
         metaData = null;
         metaDataBase = null;
         if (!Files.exists(file)) {
@@ -145,6 +170,8 @@ public class OfflineChanges {
             changedEntries.putAll(requireNonNullElse(recorded.changedEntries(), Map.of()));
             newEntries.putAll(requireNonNullElse(recorded.newEntries(), Map.of()));
             removedEntries.putAll(requireNonNullElse(recorded.removedEntries(), Map.of()));
+            stringIdUpdates.putAll(requireNonNullElse(recorded.stringIdUpdates(), Map.of()));
+            stringIdRemovals.putAll(requireNonNullElse(recorded.stringIdRemovals(), Map.of()));
             metaData = recorded.metaData();
             metaDataBase = recorded.metaDataBase();
         } catch (IOException | JsonParseException e) {
@@ -162,7 +189,7 @@ public class OfflineChanges {
     }
 
     public synchronized boolean isEmpty() {
-        return snapshot().isEmpty();
+        return snapshot().nothingStored();
     }
 
     public synchronized void recordChange(BibEntry entry) {
@@ -201,6 +228,30 @@ public class OfflineChanges {
                 removedEntries.put(sharedId, recordedChange == null ? entry.getSharedBibEntryData().getVersion() : recordedChange.baseVersion());
             }
         }
+        save();
+    }
+
+    /// Records an update whose shared id is not a SQL integer. The first base version is kept, as
+    /// for [#recordChange]: the entry cannot move on while offline.
+    public synchronized void recordStringIdUpdate(String id, EntryState state) {
+        reload();
+        stringIdRemovals.remove(id);
+        EntryState stable = new EntryState(state.baseVersion(), state.entryType(), new TreeMap<>(state.fields()));
+        stringIdUpdates.merge(id, stable, (first, latest) -> new EntryState(first.baseVersion(), latest.entryType(), latest.fields()));
+        save();
+    }
+
+    /// Records a removal whose shared id is not a SQL integer. An id that was only inserted locally
+    /// leaves no removal, because the shared side never had it.
+    public synchronized void recordStringIdRemoval(String id, int baseVersion) {
+        reload();
+        Optional<EntryState> recordedUpdate = Optional.ofNullable(stringIdUpdates.remove(id));
+        boolean wasNew = Optional.ofNullable(newEntries.remove(id)).isPresent();
+        if (wasNew && recordedUpdate.isEmpty()) {
+            save();
+            return;
+        }
+        stringIdRemovals.put(id, recordedUpdate.map(EntryState::baseVersion).orElse(baseVersion));
         save();
     }
 
@@ -260,6 +311,16 @@ public class OfflineChanges {
         }
     }
 
+    /// Drops JabDrive ids that reached their remote
+    public synchronized void forgetStringIds(Collection<String> ids) {
+        reload();
+        boolean removed = stringIdUpdates.keySet().removeAll(ids);
+        removed = stringIdRemovals.keySet().removeAll(ids) || removed;
+        if (removed) {
+            save();
+        }
+    }
+
     /// Drops the recorded metadata after it reached the shared database
     public synchronized void forgetMetaData() {
         reload();
@@ -278,13 +339,22 @@ public class OfflineChanges {
     }
 
     private Recorded snapshot() {
-        return new Recorded(new LinkedHashMap<>(changedEntries), new LinkedHashMap<>(newEntries), new LinkedHashMap<>(removedEntries), metaData, metaDataBase);
+        @Nullable Map<String, EntryState> storedStringIdUpdates = stringIdUpdates.isEmpty() ? null : new LinkedHashMap<>(stringIdUpdates);
+        @Nullable Map<String, Integer> storedStringIdRemovals = stringIdRemovals.isEmpty() ? null : new LinkedHashMap<>(stringIdRemovals);
+        return new Recorded(
+                new LinkedHashMap<>(changedEntries),
+                new LinkedHashMap<>(newEntries),
+                new LinkedHashMap<>(removedEntries),
+                metaData,
+                metaDataBase,
+                storedStringIdUpdates,
+                storedStringIdRemovals);
     }
 
     private void save() {
         try {
             Recorded recorded = snapshot();
-            if (recorded.isEmpty()) {
+            if (recorded.nothingStored()) {
                 Files.deleteIfExists(file);
                 return;
             }

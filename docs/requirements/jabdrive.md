@@ -24,4 +24,11 @@ Sending the same entry id, version, and hash again, after the remote has already
 
 Needs: impl, utest
 
+## Offline SQL changes share a contract with sync documents
+`req~jabdrive.offline-queue-contract~1`
+
+A change kept in the shared-database offline queue can be read as a sync document, and a push that does not reach the remote is kept in that queue until the remote accepts it. An id that is not a SQL integer is kept beside the SQL records.
+
+Needs: impl, utest
+
 <!-- markdownlint-disable-file MD022 -->

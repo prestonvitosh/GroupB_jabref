@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OfflineChangesTest {
@@ -213,7 +214,7 @@ class OfflineChangesTest {
         // Meanwhile on the shared side: a key pattern added, the flag changed as well
         Map<String, String> shared = Map.of("databaseType", "bibtex;", "protectedFlag", "false;", "saveOrderConfig", "specified;author;false;", "keypatterndefault", "[auth];");
 
-        Map<String, String> merged = new OfflineChanges.Recorded(Map.of(), Map.of(), Map.of(), recorded, base).mergeMetaDataInto(shared);
+        Map<String, String> merged = new OfflineChanges.Recorded(Map.of(), Map.of(), Map.of(), recorded, base, Map.of(), Map.of()).mergeMetaDataInto(shared);
 
         assertEquals(Map.of("databaseType", "bibtex;", "protectedFlag", "true;", "keypatterndefault", "[auth];"), merged);
     }
@@ -243,5 +244,54 @@ class OfflineChangesTest {
         OfflineChanges.Recorded recorded = changes.peek();
         assertEquals(Map.of(), recorded.changedEntries());
         assertEquals(Set.of(entry.getId()), recorded.newEntries().keySet());
+    }
+
+    @Test
+    void stringIdsStayOutOfTheFileUntilOneIsRecorded() throws Exception {
+        OfflineChanges changes = OfflineChanges.load(directory, properties);
+        changes.recordChange(sharedEntry(1, 1));
+
+        String json = Files.readString(directory.resolve(OfflineChanges.fileName(properties)));
+        assertFalse(json.contains("stringId"));
+
+        changes.recordStringIdUpdate("cuid-1", new OfflineChanges.EntryState(2, "article", Map.of("title", "Remote")));
+
+        OfflineChanges.Recorded recorded = OfflineChanges.load(directory, properties).peek();
+        assertEquals(new OfflineChanges.EntryState(2, "article", Map.of("title", "Remote")), recorded.stringIdUpdates().get("cuid-1"));
+        assertTrue(Files.readString(directory.resolve(OfflineChanges.fileName(properties))).contains("stringIdUpdates"));
+    }
+
+    @Test
+    void laterStringIdUpdateKeepsTheBaseVersionOfTheFirst() {
+        OfflineChanges changes = OfflineChanges.load(directory, properties);
+        changes.recordStringIdUpdate("cuid-1", new OfflineChanges.EntryState(4, "article", Map.of("title", "One")));
+
+        changes.recordStringIdUpdate("cuid-1", new OfflineChanges.EntryState(9, "article", Map.of("title", "Two")));
+
+        OfflineChanges.EntryState state = changes.peek().stringIdUpdates().get("cuid-1");
+        assertEquals(4, state.baseVersion());
+        assertEquals("Two", state.fields().get("title"));
+    }
+
+    @Test
+    void stringIdRemovalOfNeverSharedEntryLeavesNoTrace() {
+        BibEntry added = new BibEntry(StandardEntryType.Book);
+        OfflineChanges changes = OfflineChanges.load(directory, properties);
+        changes.recordInsert(List.of(added));
+
+        changes.recordStringIdRemoval(added.getId(), 1);
+
+        assertTrue(changes.isEmpty());
+    }
+
+    @Test
+    void stringIdRemovalKeepsTheVersionOfTheFirstUpdate() {
+        OfflineChanges changes = OfflineChanges.load(directory, properties);
+        changes.recordStringIdUpdate("cuid-1", new OfflineChanges.EntryState(4, "article", Map.of("title", "One")));
+
+        changes.recordStringIdRemoval("cuid-1", 9);
+
+        assertEquals(Map.of("cuid-1", 4), changes.peek().stringIdRemovals());
+        assertNull(changes.peek().stringIdUpdates());
     }
 }
