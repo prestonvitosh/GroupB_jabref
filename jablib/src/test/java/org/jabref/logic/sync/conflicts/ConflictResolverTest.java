@@ -197,6 +197,23 @@ class ConflictResolverTest {
                 Map.of(StandardField.TITLE, "Local Title", StandardField.AUTHOR, "Not In Conflict")));
     }
 
+    // Rule 11: resolveAllowingDeletion can keep the deletion in a delete-vs-edit conflict,
+    // removing the field from the resolved entry while leaving other fields untouched
+    @Test
+    void resolveAllowingDeletionCanKeepDeletion() {
+        BibEntry base = articleEntry();
+        BibEntry local = new BibEntry(StandardEntryType.Article)
+                .withField(StandardField.AUTHOR, "Base Author");
+        BibEntry remote = articleEntry().withField(StandardField.TITLE, "Remote Title");
+
+        MergeResult result = resolver.merge(base, local, remote);
+        BibEntry resolved = resolver.resolveAllowingDeletion(result,
+                Map.of(StandardField.TITLE, Optional.empty()));
+
+        assertEquals(Optional.empty(), resolved.getField(StandardField.TITLE));
+        assertEquals(Optional.of("Base Author"), resolved.getField(StandardField.AUTHOR));
+    }
+
     // Edge case: identical entries produce no conflicts and an unchanged merged entry
     @Test
     void identicalEntriesProduceNoConflicts() {
